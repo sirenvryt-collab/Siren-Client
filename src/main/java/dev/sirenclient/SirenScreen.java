@@ -375,6 +375,8 @@ public class SirenScreen extends Screen {
         toggleRow(y, "Lag spike on relog", FakeHud.lagSpike, () -> FakeHud.lagSpike = !FakeHud.lagSpike);
         y += 24;
         toggleRow(y, "Free-look camera through walls", FakeHud.cameraNoClip, () -> FakeHud.cameraNoClip = !FakeHud.cameraNoClip);
+        y += 24;
+        slider(y, "Camera distance %", 100, 600, 25, FakeHud.cameraDist, v -> FakeHud.cameraDist = v);
         y += 30;
         labels.add(new Label("These only show while Larp mode is on (the find pop-up always works).", cx, y, GRAY));
         y += 11;

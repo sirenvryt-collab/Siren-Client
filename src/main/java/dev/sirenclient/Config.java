@@ -19,6 +19,11 @@ public class Config {
     public static int susDensity = 15, susDepth = 8, baseColorIdx = 3, susColorIdx = 1;
     public static boolean beams = true, plates = true, notify = true, tracers = true;
 
+    // AutoMiner (Y -59 is the layer above the highest bedrock layer, Y -60)
+    public static int minerLow = -59, minerHigh = -50, minerLane = 128, minerSpacing = 6, minerLanes = 8;
+    public static int minerSlot = 1, minerLava = 3, minerDur = 20, minerPlayer = 0;
+    public static boolean minerCycle = true, minerStopBase = true, minerStopHurt = true;
+
     public record Waypoint(String name, int x, int y, int z) {}
     public static final java.util.List<Waypoint> waypoints = new java.util.ArrayList<>();
 
@@ -104,6 +109,18 @@ public class Config {
             if (root.has("susDepth")) susDepth = root.get("susDepth").getAsInt();
             if (root.has("baseColorIdx")) baseColorIdx = Math.floorMod(root.get("baseColorIdx").getAsInt(), COLORS.length);
             if (root.has("susColorIdx")) susColorIdx = Math.floorMod(root.get("susColorIdx").getAsInt(), COLORS.length);
+            if (root.has("minerLow")) minerLow = root.get("minerLow").getAsInt();
+            if (root.has("minerHigh")) minerHigh = root.get("minerHigh").getAsInt();
+            if (root.has("minerLane")) minerLane = root.get("minerLane").getAsInt();
+            if (root.has("minerSpacing")) minerSpacing = root.get("minerSpacing").getAsInt();
+            if (root.has("minerLanes")) minerLanes = root.get("minerLanes").getAsInt();
+            if (root.has("minerSlot")) minerSlot = root.get("minerSlot").getAsInt();
+            if (root.has("minerLava")) minerLava = root.get("minerLava").getAsInt();
+            if (root.has("minerDur")) minerDur = root.get("minerDur").getAsInt();
+            if (root.has("minerPlayer")) minerPlayer = root.get("minerPlayer").getAsInt();
+            if (root.has("minerCycle")) minerCycle = root.get("minerCycle").getAsBoolean();
+            if (root.has("minerStopBase")) minerStopBase = root.get("minerStopBase").getAsBoolean();
+            if (root.has("minerStopHurt")) minerStopHurt = root.get("minerStopHurt").getAsBoolean();
             if (root.has("waypoints")) {
                 waypoints.clear();
                 for (JsonElement el : root.getAsJsonArray("waypoints")) {
@@ -145,6 +162,18 @@ public class Config {
             root.addProperty("susDepth", susDepth);
             root.addProperty("baseColorIdx", baseColorIdx);
             root.addProperty("susColorIdx", susColorIdx);
+            root.addProperty("minerLow", minerLow);
+            root.addProperty("minerHigh", minerHigh);
+            root.addProperty("minerLane", minerLane);
+            root.addProperty("minerSpacing", minerSpacing);
+            root.addProperty("minerLanes", minerLanes);
+            root.addProperty("minerSlot", minerSlot);
+            root.addProperty("minerLava", minerLava);
+            root.addProperty("minerDur", minerDur);
+            root.addProperty("minerPlayer", minerPlayer);
+            root.addProperty("minerCycle", minerCycle);
+            root.addProperty("minerStopBase", minerStopBase);
+            root.addProperty("minerStopHurt", minerStopHurt);
             JsonArray wps = new JsonArray();
             for (Waypoint w : waypoints) {
                 JsonObject o = new JsonObject();

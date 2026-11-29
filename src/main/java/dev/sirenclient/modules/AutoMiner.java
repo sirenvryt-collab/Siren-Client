@@ -27,9 +27,12 @@ import java.util.*;
  * Built around a pickaxe that breaks a vertical 3x3 around the block you hit (even when looking down), so the
  * bot always aims at the middle block of the wall in front of it and walks forward through a 3-wide, 3-tall tunnel.
  *
- * Pattern: long lanes with a side-step between them (boustrophedon). After a set number of lanes it ramps up
- * (or down) to the next layer, so the whole Y range gets covered. The range starts at Y -59, the layer above the
- * highest layer bedrock can generate on (Y -60), and runs 10 layers up to Y -50 by default.
+ * Pattern: it keeps one preferred direction (the way you face when enabling) and runs straight until something is
+ * in the way (lava, unbreakable block, hole, bedrock, or an old tunnel it dug earlier). Then it side-steps at least
+ * 6 blocks toward the side with less already-mined ground and resumes the SAME heading (no U-turns). After a set
+ * number of side-steps it ramps up (or down) to the next layer, so the whole Y range gets covered. The range starts
+ * at Y -59, the layer above the highest layer bedrock can generate on (Y -60), and runs 10 layers up to Y -50 by
+ * default.
  *
  * Safety: never mines a plane whose neighbourhood contains lava, never steps onto a missing floor, stops when hurt,
  * on fire, when a player comes close, when the pickaxe is nearly broken, or when a base shows up.
@@ -40,10 +43,13 @@ public class AutoMiner extends Module {
     private static final int REACH = 3;          // mine at most this many planes ahead
     private static final int STUCK_LIMIT = 200;  // ticks without progress before a leg is abandoned
     private static final int BLOCKED_LIMIT = 6;  // consecutive blocked legs before giving up
+    private static final int AVOID_AHEAD = 9;    // how far ahead to look for old tunnels
 
     private Phase phase = Phase.LANE;
     private Direction heading = Direction.NORTH;
-    private int legLat, legLen, turnSign = 1, lane;
+    private Direction preferred = Direction.NORTH; // the one direction we try to keep going in
+    private Direction dodgeSide = null;
+    private int legLat, legLen, lane;
     private BlockPos legStart = BlockPos.ZERO;
     private int[] floors = new int[0];
     private int floorIdx, floorDir = 1, targetFloor, rampDy;
@@ -53,6 +59,11 @@ public class AutoMiner extends Module {
     private ClientLevel levelRef;
     private final Set<Long> knownBase = new HashSet<>();
     private String status = "off";
+
+    // memory of tunnels already dug (3x3 footprints, per 3-tall layer band)
+    private final Set<Long> mined = new HashSet<>();
+    private BlockPos lastMarked = BlockPos.ZERO;
+    private int avoidSuppress, avoidStreak, connectorTries;
 
     // "natural" movement state
     private final Random rng = new Random();
@@ -68,13 +79,22 @@ public class AutoMiner extends Module {
     private static int low() { return Math.max(-59, Config.minerLow); }
     private static int high() { return Math.max(low() + 2, Config.minerHigh); }
 
-    /** Floors (Y of the bottom row of each tunnel) that together cover low..high. */
-    private static int[] buildFloors(int low, int high) {
-        List<Integer> f = new ArrayList<>();
-        for (int y = low; y + 2 <= high; y += 3) f.add(y);
-        if (f.get(f.size() - 1) + 2 < high) f.add(high - 2);
+    /**
+     * Floors (Y of the bottom row of each 3-tall tunnel) that together cover low..high.
+     * Anchored on the Y you start at, so the first layer needs no ramp.
+     */
+    private static int[] buildFloors(int low, int high, int start) {
+        TreeSet<Integer> f = new TreeSet<>();
+        f.add(start);
+        int top = start;
+        for (int y = start + 3; y + 2 <= high; y += 3) { f.add(y); top = y; }
+        if (top + 2 < high) f.add(high - 2);
+        int bot = start;
+        for (int y = start - 3; y >= low; y -= 3) { f.add(y); bot = y; }
+        if (bot > low) f.add(low);
         int[] out = new int[f.size()];
-        for (int i = 0; i < out.length; i++) out[i] = f.get(i);
+        int i = 0;
+        for (int v : f) out[i++] = v;
         return out;
     }
 
@@ -91,15 +111,18 @@ public class AutoMiner extends Module {
             stop("Stand between Y " + low + " and Y " + (high - 2) + " first (you are at " + y + ").");
             return;
         }
-        floors = buildFloors(low, high);
+        floors = buildFloors(low, high, y);
         floorIdx = 0;
-        for (int i = 0; i < floors.length; i++)
-            if (Math.abs(floors[i] - y) < Math.abs(floors[floorIdx] - y)) floorIdx = i;
+        for (int i = 0; i < floors.length; i++) if (floors[i] == y) floorIdx = i;
         floorDir = floorIdx < floors.length - 1 ? 1 : -1;
-        targetFloor = floors[floorIdx];
+        targetFloor = y;
+        if (mc.level != levelRef) mined.clear(); // keep memory across toggles in the same world
         levelRef = mc.level;
         heading = Direction.fromYRot(p.getYRot());
-        turnSign = 1; lane = 0; stuck = 0; mismatch = 0; ticks = 0; blockedStreak = 0;
+        preferred = heading;
+        dodgeSide = null; avoidSuppress = 0; avoidStreak = 0; connectorTries = 0;
+        lane = 0; stuck = 0; mismatch = 0; ticks = 0; blockedStreak = 0;
+        lastMarked = BlockPos.ZERO;
         lastPos = p.position();
         lastTarget = null;
         pauseTicks = 0; wanderTimer = 0; wanderYaw = wanderPitch = glanceYaw = glancePitch = 0f;
@@ -110,8 +133,7 @@ public class AutoMiner extends Module {
         knownBase.clear();
         for (Hit h : SirenClient.modules.base.values()) knownBase.add(ChunkScanModule.key(h.x() >> 4, h.z() >> 4));
 
-        if (y != targetFloor) startRamp(p, targetFloor > y ? 1 : -1);
-        else startLeg(p, Phase.LANE, Config.minerLane);
+        startLeg(p, Phase.LANE, laneLen());
         status = "starting";
         msg("Started at Y " + y + ", heading " + heading.getName() + ". Layers: " + Arrays.toString(floors));
     }
@@ -166,7 +188,57 @@ public class AutoMiner extends Module {
         return cur + Mth.clamp(step, -maxStep, maxStep);
     }
 
+    // ---------- mined-area memory ----------
+    private static long mineKey(int x, int z, int y) {
+        int band = Math.floorDiv(y, 3) + 100;
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (band & 0xFFF);
+    }
+
+    /** Remember the 3x3 footprint we're digging. */
+    private void mark(LocalPlayer p) {
+        BlockPos b = p.blockPosition();
+        if (b.equals(lastMarked)) return;
+        lastMarked = b;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++)
+                mined.add(mineKey(b.getX() + dx, b.getZ() + dz, b.getY()));
+    }
+
+    /** Is there an old tunnel in the strip ahead (same layer)? */
+    private boolean minedAhead(Player p, int fy) {
+        for (int d = 3; d <= AVOID_AHEAD; d++)
+            for (int lat = -2; lat <= 2; lat++) {
+                BlockPos c = cell(p, d, lat, fy);
+                if (mined.contains(mineKey(c.getX(), c.getZ(), fy))) return true;
+            }
+        return false;
+    }
+
+    /** How much already-mined ground lies off to one side of the preferred heading. */
+    private int minedToward(Player p, Direction side, int fy) {
+        int n = 0;
+        for (int i = 3; i <= 14; i++)
+            for (int j = -2; j <= 2; j++) {
+                int x = p.getBlockX() + side.getStepX() * i + preferred.getStepX() * j;
+                int z = p.getBlockZ() + side.getStepZ() * i + preferred.getStepZ() * j;
+                if (mined.contains(mineKey(x, z, fy))) n++;
+            }
+        return n;
+    }
+
+    /** Sidestep toward whichever side has less already-mined ground. */
+    private Direction pickSide(Player p, int fy) {
+        Direction l = preferred.getCounterClockWise(), r = preferred.getClockWise();
+        int sl = minedToward(p, l, fy), sr = minedToward(p, r, fy);
+        if (sl < sr) return l;
+        if (sr < sl) return r;
+        return dodgeSide != null ? dodgeSide : r;
+    }
+
     // ---------- legs ----------
+    /** Lanes run until something is in the way. Config.minerLane > 0 still acts as a max length. */
+    private int laneLen() { return Config.minerLane > 0 ? Config.minerLane : 100000; }
+
     private void startLeg(LocalPlayer p, Phase ph, int len) {
         phase = ph;
         legLen = len;
@@ -180,11 +252,12 @@ public class AutoMiner extends Module {
         startLeg(p, Phase.RAMP, 0);
     }
 
-    private Direction turned() { return turnSign > 0 ? heading.getClockWise() : heading.getCounterClockWise(); }
-
-    private void beginConnector(LocalPlayer p) {
-        heading = turned();
-        startLeg(p, Phase.CONNECTOR, Math.max(3, Config.minerSpacing));
+    /** Shift sideways, then resume the preferred heading (no U-turn). */
+    private void beginDodge(LocalPlayer p) {
+        dodgeSide = pickSide(p, p.getBlockY());
+        heading = dodgeSide;
+        connectorTries = 0;
+        startLeg(p, Phase.CONNECTOR, Math.max(6, Config.minerSpacing)); // >= 6 keeps lanes clear of old tunnels
     }
 
     private void beginLayerChange(LocalPlayer p) {
@@ -193,6 +266,7 @@ public class AutoMiner extends Module {
         floorIdx = n;
         targetFloor = floors[n];
         lane = 0;
+        heading = preferred;
         bar("Moving to layer Y " + targetFloor);
         startRamp(p, targetFloor > p.getBlockY() ? 1 : -1);
     }
@@ -205,12 +279,11 @@ public class AutoMiner extends Module {
                 if (lane >= Math.max(1, Config.minerLanes)) {
                     if (Config.minerCycle && floors.length > 1) beginLayerChange(p);
                     else stop("Finished " + lane + " lanes.");
-                } else beginConnector(p);
+                } else beginDodge(p);
             }
             case CONNECTOR -> {
-                heading = turned();
-                turnSign = -turnSign;
-                startLeg(p, Phase.LANE, Config.minerLane);
+                heading = preferred;
+                startLeg(p, Phase.LANE, laneLen());
             }
             default -> { }
         }
@@ -223,7 +296,11 @@ public class AutoMiner extends Module {
         switch (phase) {
             case LANE -> legDone(p, why);
             case CONNECTOR -> {
-                if (Config.minerCycle && floors.length > 1) beginLayerChange(p);
+                if (connectorTries++ == 0 && dodgeSide != null) { // try the other side once
+                    dodgeSide = dodgeSide.getOpposite();
+                    heading = dodgeSide;
+                    startLeg(p, Phase.CONNECTOR, Math.max(6, Config.minerSpacing));
+                } else if (Config.minerCycle && floors.length > 1) beginLayerChange(p);
                 else stop(why + " - boxed in.");
             }
             case RAMP -> stop("Ramp blocked: " + why);
@@ -317,7 +394,12 @@ public class AutoMiner extends Module {
         BlockPos feet = p.blockPosition();
         int fy = feet.getY();
         if (fy < low() || fy + 2 > high()) { stop("Left the Y range (now at " + fy + ")."); return; }
-        if (phase == Phase.RAMP && fy == targetFloor) beginConnector(p);
+
+        mark(p);
+        if (phase == Phase.RAMP && fy == targetFloor) { // back to straight-line mining
+            heading = preferred;
+            startLeg(p, Phase.LANE, laneLen());
+        }
 
         // --- progress along the current leg ---
         int along = (feet.getX() - legStart.getX()) * heading.getStepX()
@@ -357,6 +439,23 @@ public class AutoMiner extends Module {
             }
         }
 
+        // --- avoid ground we've already dug ---
+        if (avoidSuppress > 0) avoidSuppress--;
+        if (phase == Phase.LANE) {
+            if (along >= 20) avoidStreak = 0;
+            if (avoidSuppress == 0 && ticks % 4 == 0 && minedAhead(p, fy)) {
+                if (++avoidStreak > 3) { // can't get around it (e.g. a crossing tunnel): just cut through
+                    avoidSuppress = 400;
+                    avoidStreak = 0;
+                } else {
+                    releaseKeys(mc);
+                    bar("Mined area ahead, side-stepping");
+                    beginDodge(p);
+                    return;
+                }
+            }
+        }
+
         // --- pick the block to mine: nearest solid block of the wall's middle column ---
         int maxK = phase == Phase.RAMP ? REACH : Math.min(REACH, legLen - along);
         BlockPos target = null;
@@ -380,7 +479,11 @@ public class AutoMiner extends Module {
         BlockPos stand = cell(p, 1, 0, standY);
         if (passable(lv, stand) && passable(lv, cell(p, 1, 0, standY + 1)) && maxK > 0) {
             BlockPos floorPos = cell(p, 1, 0, standY - 1);
-            if (lv.getBlockState(floorPos).getCollisionShape(lv, floorPos).isEmpty()) { blocked(p, "Hole ahead"); return; }
+            BlockState floorState = lv.getBlockState(floorPos);
+            if (floorState.getCollisionShape(lv, floorPos).isEmpty()) {
+                blocked(p, "Hole ahead (no floor: " + Config.name(floorState.getBlock()) + " at " + coords(floorPos) + ")");
+                return;
+            }
             if (lavaDepth <= 1 + buffer) { blocked(p, "Lava ahead"); return; }
             walk = true;
             jump = phase == Phase.RAMP && rampDy > 0;
@@ -415,11 +518,10 @@ public class AutoMiner extends Module {
         if (stuck > 30 && walk) jump = true;
 
         // --- aim: yaw locked to the lane so the 3x3 stays a vertical wall ---
-        BlockPos aim = target != null ? target : cell(p, 1, 0, rowBase + 1);
+        // Pitch is aimed at the middle of the wall at a FIXED nominal distance (2 blocks) instead of at whichever
+        // block is being mined, otherwise the camera hops up and down every time a block breaks or you step forward.
         Vec3 eye = p.getEyePosition();
-        double ahead = Math.abs((aim.getX() + 0.5 - eye.x) * heading.getStepX()
-                + (aim.getZ() + 0.5 - eye.z) * heading.getStepZ());
-        float goalPitch = Mth.clamp((float) -Math.toDegrees(Math.atan2(aim.getY() + 0.5 - eye.y, Math.max(0.5, ahead))), -90f, 90f);
+        float goalPitch = Mth.clamp((float) -Math.toDegrees(Math.atan2(rowBase + 1.5 - eye.y, 2.0)), -90f, 90f);
         float goalYaw = heading.toYRot();
         boolean aligned = true;
         if (human) {

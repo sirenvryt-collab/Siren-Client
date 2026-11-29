@@ -23,6 +23,8 @@ public class Config {
     public static int minerLow = -59, minerHigh = -50, minerLane = 128, minerSpacing = 6, minerLanes = 8;
     public static int minerSlot = 1, minerLava = 3, minerDur = 20, minerPlayer = 0;
     public static boolean minerCycle = true, minerStopBase = true, minerStopHurt = true;
+    public static int minerTurn = 20, minerPause = 30;
+    public static boolean minerHuman = true, minerGlance = true;
 
     public record Waypoint(String name, int x, int y, int z) {}
     public static final java.util.List<Waypoint> waypoints = new java.util.ArrayList<>();
@@ -121,6 +123,10 @@ public class Config {
             if (root.has("minerCycle")) minerCycle = root.get("minerCycle").getAsBoolean();
             if (root.has("minerStopBase")) minerStopBase = root.get("minerStopBase").getAsBoolean();
             if (root.has("minerStopHurt")) minerStopHurt = root.get("minerStopHurt").getAsBoolean();
+            if (root.has("minerTurn")) minerTurn = root.get("minerTurn").getAsInt();
+            if (root.has("minerPause")) minerPause = root.get("minerPause").getAsInt();
+            if (root.has("minerHuman")) minerHuman = root.get("minerHuman").getAsBoolean();
+            if (root.has("minerGlance")) minerGlance = root.get("minerGlance").getAsBoolean();
             if (root.has("waypoints")) {
                 waypoints.clear();
                 for (JsonElement el : root.getAsJsonArray("waypoints")) {
@@ -174,6 +180,10 @@ public class Config {
             root.addProperty("minerCycle", minerCycle);
             root.addProperty("minerStopBase", minerStopBase);
             root.addProperty("minerStopHurt", minerStopHurt);
+            root.addProperty("minerTurn", minerTurn);
+            root.addProperty("minerPause", minerPause);
+            root.addProperty("minerHuman", minerHuman);
+            root.addProperty("minerGlance", minerGlance);
             JsonArray wps = new JsonArray();
             for (Waypoint w : waypoints) {
                 JsonObject o = new JsonObject();

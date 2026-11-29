@@ -23,6 +23,7 @@ public final class FakeHud {
     public static boolean tabList = true, moduleList = true, espLabels = true;
     public static boolean scoreboard = false;       // optional
     public static boolean rubberband = true, lagSpike = true;
+    public static int cameraDist = 100;             // third-person / free-look camera distance in % of vanilla (applies while no-clip is on)
     public static boolean cameraNoClip = true;      // free-look camera passes through walls (needs the camera mixin)
 
     /** World-space labels, refilled every frame by EspRenderer. */

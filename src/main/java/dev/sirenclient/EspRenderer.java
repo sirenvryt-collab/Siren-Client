@@ -206,8 +206,7 @@ public final class EspRenderer {
         if (!tracers.isEmpty()) {
             float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(true);
             Vec3 look = mc.player.getViewVector(pt);
-            double sx = camera.x + look.x * 1.2, sy = camera.y + look.y * 1.2, sz = camera.z + look.z * 1.2;
-            for (Tracer t : tracers) ribbon(pose, buffer, sx, sy, sz, t, camera);
+            for (Tracer t : tracers) ribbon(pose, buffer, camera, look, t);
         }
         matrices.popPose();
 
@@ -216,30 +215,50 @@ public final class EspRenderer {
         drawBuilt(mc, built);
     }
 
-    /** A thin line from the crosshair to a target: two crossed quads so it is visible from any angle. */
-    private static void ribbon(Matrix4fc m, BufferBuilder buf, double sx, double sy, double sz, Tracer t, Vec3 cam) {
-        double dx = t.x() - sx, dy = t.y() - sy, dz = t.z() - sz;
+    /**
+     * A thin line from the crosshair to a target, drawn as ONE camera-facing ribbon.
+     * - The ribbon normal is d x (P - cam), which is identical for every point P on the line, so the
+     *   ribbon always faces the camera and never twists or shimmers.
+     * - Half-width is proportional to depth in front of the camera, so it stays ~2px wide on screen.
+     * - Targets behind the camera are clipped to a near plane instead of stretching through the camera.
+     */
+    private static void ribbon(Matrix4fc m, BufferBuilder buf, Vec3 cam, Vec3 look, Tracer t) {
+        final double startDepth = 0.6, nearDepth = 0.25, k = 0.0016;
+        double lx = look.x, ly = look.y, lz = look.z;
+
+        double ax = cam.x + lx * startDepth, ay = cam.y + ly * startDepth, az = cam.z + lz * startDepth;
+        double bx = t.x(), by = t.y(), bz = t.z();
+
+        double bDepth = (bx - cam.x) * lx + (by - cam.y) * ly + (bz - cam.z) * lz;
+        if (bDepth < nearDepth) {
+            double f = (nearDepth - startDepth) / (bDepth - startDepth); // 0..1
+            bx = ax + (bx - ax) * f;
+            by = ay + (by - ay) * f;
+            bz = az + (bz - az) * f;
+            bDepth = nearDepth;
+        }
+
+        double dx = bx - ax, dy = by - ay, dz = bz - az;
         double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (len < 0.5) return;
+        if (len < 0.02) return;
         dx /= len; dy /= len; dz /= len;
-        // p = normalize(d x up)
-        double px = -dz, pz = dx, pl = Math.sqrt(px * px + pz * pz);
-        if (pl < 1e-4) { px = 1; pz = 0; pl = 1; }
-        px /= pl; pz /= pl;
-        // q = d x p
-        double qx = dy * pz, qy = dz * px - dx * pz, qz = -dy * px;
-        double ql = Math.sqrt(qx * qx + qy * qy + qz * qz);
-        qx /= ql; qy /= ql; qz /= ql;
-        // Width scales with distance from the camera so the line stays about 2px wide on screen.
-        double camD = Math.sqrt(Math.pow(t.x() - cam.x, 2) + Math.pow(t.y() - cam.y, 2) + Math.pow(t.z() - cam.z, 2));
-        double w0 = 0.0018, w1 = Math.max(0.003, 0.0015 * camD);
+
+        // n = normalize(d x (A - cam)); same for the whole line.
+        double rx = ax - cam.x, ry = ay - cam.y, rz = az - cam.z;
+        double nx = dy * rz - dz * ry, ny = dz * rx - dx * rz, nz = dx * ry - dy * rx;
+        double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-5) { // target dead ahead: pick any perpendicular
+            nx = dy * 0 - dz * 1; ny = dz * 0 - dx * 0; nz = dx * 1 - dy * 0; // d x up
+            nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (nl < 1e-5) { nx = 1; ny = 0; nz = 0; nl = 1; }
+        }
+        nx /= nl; ny /= nl; nz /= nl;
+
+        double wa = startDepth * k, wb = Math.max(nearDepth, bDepth) * k;
         float r = t.r(), g = t.g(), b = t.b(), a = 0.9f;
         quad2(m, buf,
-                new double[]{sx - px * w0, sy, sz - pz * w0}, new double[]{sx + px * w0, sy, sz + pz * w0},
-                new double[]{t.x() + px * w1, t.y(), t.z() + pz * w1}, new double[]{t.x() - px * w1, t.y(), t.z() - pz * w1}, r, g, b, a);
-        quad2(m, buf,
-                new double[]{sx - qx * w0, sy - qy * w0, sz - qz * w0}, new double[]{sx + qx * w0, sy + qy * w0, sz + qz * w0},
-                new double[]{t.x() + qx * w1, t.y() + qy * w1, t.z() + qz * w1}, new double[]{t.x() - qx * w1, t.y() - qy * w1, t.z() - qz * w1}, r, g, b, a);
+                new double[]{ax - nx * wa, ay - ny * wa, az - nz * wa}, new double[]{ax + nx * wa, ay + ny * wa, az + nz * wa},
+                new double[]{bx + nx * wb, by + ny * wb, bz + nz * wb}, new double[]{bx - nx * wb, by - ny * wb, bz - nz * wb}, r, g, b, a);
     }
 
     /** Emits a quad twice with opposite winding so face culling can never hide it. */

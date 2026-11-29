@@ -8,7 +8,8 @@ public class ModuleManager {
     public final NewChunks newChunks = new NewChunks();
     public final BlockEsp blockEsp = new BlockEsp();
     public final PlayerEsp playerEsp = new PlayerEsp();
-    private final List<Module> all = List.of(base, sus, newChunks, blockEsp, playerEsp);
+    public final AutoMiner miner = new AutoMiner();
+    private final List<Module> all = List.of(base, sus, newChunks, blockEsp, playerEsp, miner);
 
     public List<Module> all() { return all; }
 

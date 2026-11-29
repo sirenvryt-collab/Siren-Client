@@ -54,6 +54,11 @@ public class AutoMiner extends Module {
     private final Set<Long> knownBase = new HashSet<>();
     private String status = "off";
 
+    // "natural" movement state
+    private final Random rng = new Random();
+    private int pauseTicks, nextPause, wanderTimer;
+    private float wanderYaw, wanderPitch, wanderTYaw, wanderTPitch, glanceYaw, glancePitch;
+
     public AutoMiner() {
         super("AutoMiner", "Strip-mines the bottom layers (3x3 pickaxe) to find bases");
     }
@@ -97,6 +102,8 @@ public class AutoMiner extends Module {
         turnSign = 1; lane = 0; stuck = 0; mismatch = 0; ticks = 0; blockedStreak = 0;
         lastPos = p.position();
         lastTarget = null;
+        pauseTicks = 0; wanderTimer = 0; wanderYaw = wanderPitch = glanceYaw = glancePitch = 0f;
+        nextPause = schedulePause();
 
         // BaseFinder does the actual finding; make sure it is running, and remember what it already knows.
         if (!SirenClient.modules.base.isEnabled()) SirenClient.modules.base.toggle();
@@ -143,6 +150,21 @@ public class AutoMiner extends Module {
     }
 
     private static String coords(BlockPos b) { return b.getX() + " " + b.getY() + " " + b.getZ(); }
+
+    /** Ticks until the next short break: around Config.minerPause seconds, randomised. */
+    private int schedulePause() {
+        int avg = Math.max(1, Config.minerPause) * 20;
+        return (int) (avg * (0.5 + rng.nextDouble()));
+    }
+
+    /** Moves cur toward goal like a hand on a mouse: fast when far, slow when close, never instant. */
+    private float approach(float cur, float goal, float maxStep, boolean wrap) {
+        float d = wrap ? Mth.wrapDegrees(goal - cur) : goal - cur;
+        float step = d * 0.35f;
+        if (Math.abs(d) < 0.8f) step = d;
+        else if (Math.abs(step) < 0.8f) step = Math.signum(d) * 0.8f;
+        return cur + Mth.clamp(step, -maxStep, maxStep);
+    }
 
     // ---------- legs ----------
     private void startLeg(LocalPlayer p, Phase ph, int len) {
@@ -364,10 +386,29 @@ public class AutoMiner extends Module {
             jump = phase == Phase.RAMP && rampDy > 0;
         }
 
-        // --- stuck detection ---
+        boolean human = Config.minerHuman;
+
+        // --- short breaks (and an occasional glance around) ---
+        boolean paused = false;
+        if (human && Config.minerPause > 0) {
+            if (pauseTicks > 0) {
+                pauseTicks--;
+                paused = true;
+                if (pauseTicks == 0) { glanceYaw = 0f; glancePitch = 0f; nextPause = schedulePause(); }
+            } else if (--nextPause <= 0) {
+                pauseTicks = rng.nextInt(100) < 6 ? 50 + rng.nextInt(50) : 8 + rng.nextInt(28);
+                if (Config.minerGlance && rng.nextInt(100) < 60) {
+                    glanceYaw = (rng.nextBoolean() ? 1 : -1) * (12f + rng.nextFloat() * 35f);
+                    glancePitch = -8f + rng.nextFloat() * 24f;
+                }
+                paused = true;
+            }
+        }
+
+        // --- stuck detection (not while taking a break) ---
         Vec3 pos = p.position();
-        if (pos.distanceToSqr(lastPos) < 1.0E-4 && Objects.equals(target, lastTarget)) stuck++;
-        else stuck = 0;
+        if (!paused && pos.distanceToSqr(lastPos) < 1.0E-4 && Objects.equals(target, lastTarget)) stuck++;
+        else if (!paused) stuck = 0;
         lastPos = pos;
         lastTarget = target;
         if (stuck > STUCK_LIMIT) { blocked(p, "Stuck"); return; }
@@ -378,12 +419,31 @@ public class AutoMiner extends Module {
         Vec3 eye = p.getEyePosition();
         double ahead = Math.abs((aim.getX() + 0.5 - eye.x) * heading.getStepX()
                 + (aim.getZ() + 0.5 - eye.z) * heading.getStepZ());
-        float pitch = (float) -Math.toDegrees(Math.atan2(aim.getY() + 0.5 - eye.y, Math.max(0.5, ahead)));
-        float yaw = heading.toYRot();
-        p.setYRot(yaw);
-        p.setXRot(Mth.clamp(pitch, -90f, 90f));
-        p.yRotO = yaw;
-        p.xRotO = p.getXRot();
+        float goalPitch = Mth.clamp((float) -Math.toDegrees(Math.atan2(aim.getY() + 0.5 - eye.y, Math.max(0.5, ahead))), -90f, 90f);
+        float goalYaw = heading.toYRot();
+        boolean aligned = true;
+        if (human) {
+            // slow random drift of the crosshair (well inside the target block), plus any glance
+            if (--wanderTimer <= 0) {
+                wanderTimer = 15 + rng.nextInt(25);
+                wanderTYaw = (rng.nextFloat() - 0.5f) * 2.4f;
+                wanderTPitch = (rng.nextFloat() - 0.5f) * 3.0f;
+            }
+            wanderYaw += (wanderTYaw - wanderYaw) * 0.08f;
+            wanderPitch += (wanderTPitch - wanderPitch) * 0.08f;
+            goalYaw += wanderYaw + glanceYaw;
+            goalPitch = Mth.clamp(goalPitch + wanderPitch + glancePitch, -90f, 90f);
+            float maxStep = Math.max(5, Config.minerTurn) * (0.8f + rng.nextFloat() * 0.4f);
+            float ny = approach(p.getYRot(), goalYaw, maxStep, true);
+            float np = approach(p.getXRot(), goalPitch, maxStep * 0.6f, false);
+            p.setYRot(ny);
+            p.setXRot(np);
+            aligned = Math.abs(Mth.wrapDegrees(goalYaw - ny)) < 3.5f && Math.abs(goalPitch - np) < 5f;
+        } else {
+            p.setYRot(goalYaw);
+            p.setXRot(goalPitch);
+        }
+        boolean act = !paused && aligned;
 
         // --- stay on the lane centre ---
         Direction right = heading.getClockWise();
@@ -393,7 +453,7 @@ public class AutoMiner extends Module {
 
         // --- attack only when the crosshair is on the middle block (so the 3x3 is centred) ---
         boolean attack = false;
-        if (target != null) {
+        if (target != null && act) {
             HitResult hr = mc.hitResult;
             boolean on = hr instanceof BlockHitResult bhr && hr.getType() == HitResult.Type.BLOCK
                     && bhr.getBlockPos().equals(target);
@@ -401,10 +461,10 @@ public class AutoMiner extends Module {
             attack = on || mismatch > 10;
         }
 
-        mc.options.keyUp.setDown(walk);
-        mc.options.keyJump.setDown(jump);
-        mc.options.keyLeft.setDown(off > 0.3);
-        mc.options.keyRight.setDown(off < -0.3);
+        mc.options.keyUp.setDown(walk && act);
+        mc.options.keyJump.setDown(jump && act);
+        mc.options.keyLeft.setDown(!paused && off > 0.3);
+        mc.options.keyRight.setDown(!paused && off < -0.3);
         mc.options.keyAttack.setDown(attack);
 
         if (ticks % 10 == 0) {
@@ -413,7 +473,7 @@ public class AutoMiner extends Module {
                 case CONNECTOR -> "side-stepping";
                 case RAMP -> "changing layer to Y " + targetFloor;
             };
-            status = what + " | Y " + fy + " | " + heading.getName();
+            status = (paused ? "taking a break" : what) + " | Y " + fy + " | " + heading.getName();
         }
     }
 }

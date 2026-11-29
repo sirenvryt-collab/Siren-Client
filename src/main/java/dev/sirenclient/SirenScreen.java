@@ -390,7 +390,7 @@ public class SirenScreen extends Screen {
         AutoMiner m = SirenClient.modules.miner;
         int y = cy;
         btn(m.isEnabled() ? "Stop mining" : "Start mining", cx, y, 120, () -> { m.toggle(); rebuildWidgets(); });
-        btn(page == 0 ? "Safety >" : "< Movement", cx + 126, y, 100, () -> { page = 1 - page; rebuildWidgets(); });
+        btn(page == 0 ? "Safety >" : page == 1 ? "Natural >" : "< Movement", cx + 126, y, 100, () -> { page = (page + 1) % 3; rebuildWidgets(); });
         y += 24;
         String st = m.status();
         labels.add(new Label(st.length() > 58 ? st.substring(0, 58) : st, cx, y, m.isEnabled() ? ACCENT : GRAY));
@@ -407,7 +407,7 @@ public class SirenScreen extends Screen {
             slider(y, "Lanes per layer", 1, 32, 1, Config.minerLanes, v -> Config.minerLanes = v);
             y += 24;
             toggleRow(y, "Cycle through layers", Config.minerCycle, () -> Config.minerCycle = !Config.minerCycle);
-        } else {
+        } else if (page == 1) {
             slider(y, "Pickaxe hotbar slot", 1, 9, 1, Config.minerSlot, v -> Config.minerSlot = v);
             y += 24;
             slider(y, "Lava safety buffer (blocks)", 1, 8, 1, Config.minerLava, v -> Config.minerLava = v);
@@ -419,6 +419,14 @@ public class SirenScreen extends Screen {
             slider(y, "Stop at pickaxe durability left (0=off)", 0, 500, 10, Config.minerDur, v -> Config.minerDur = v);
             y += 24;
             slider(y, "Stop if a player within (0=off)", 0, 96, 8, Config.minerPlayer, v -> Config.minerPlayer = v);
+        } else {
+            toggleRow(y, "Natural movement", Config.minerHuman, () -> Config.minerHuman = !Config.minerHuman);
+            y += 24;
+            slider(y, "Turn speed (lower = smoother)", 5, 45, 5, Config.minerTurn, v -> Config.minerTurn = v);
+            y += 24;
+            slider(y, "Break about every (sec, 0=never)", 0, 120, 10, Config.minerPause, v -> Config.minerPause = v);
+            y += 24;
+            toggleRow(y, "Look around during breaks", Config.minerGlance, () -> Config.minerGlance = !Config.minerGlance);
         }
         labels.add(new Label("Put the pickaxe in the chosen slot and stand inside the Y range, then Start.", cx, y0 + H - 40, GRAY));
         labels.add(new Label("Layer tunnels are 3 tall. Needs BaseFinder (turned on automatically).", cx, y0 + H - 29, GRAY));

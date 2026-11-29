@@ -1,5 +1,6 @@
 package dev.sirenclient;
 
+import dev.sirenclient.modules.AutoMiner;
 import dev.sirenclient.modules.ChunkScanModule;
 import dev.sirenclient.modules.Hit;
 import dev.sirenclient.modules.HitScanModule;
@@ -20,11 +21,11 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.function.IntConsumer;
 
-/** Click menu: Modules / Blocks / Results / Waypoints / Scan / Visuals / Larp. Built from vanilla widgets. */
+/** Click menu: Modules / Blocks / Results / Waypoints / Scan / Visuals / Larp / Fake / Miner. Built from vanilla widgets. */
 public class SirenScreen extends Screen {
     private static final int W = 440, H = 280;
     private static final int ACCENT = 0xFF2EE6A6, WHITE = 0xFFFFFFFF, GRAY = 0xFF8899AA, DIM = 0xFF5C6B78;
-    private static final String[] TABS = {"Modules", "Blocks", "Results", "Waypoints", "Scan", "Visuals", "Larp", "Fake"};
+    private static final String[] TABS = {"Modules", "Blocks", "Results", "Waypoints", "Scan", "Visuals", "Larp", "Fake", "Miner"};
     private static final String[] LISTS = {"base", "sus", "esp"};
 
     private static int tab = 0, page = 0, weight = 2, colorIdx = 0;
@@ -71,6 +72,7 @@ public class SirenScreen extends Screen {
             case 4 -> scanTab();
             case 5 -> visualsTab();
             case 7 -> fakeTab();
+            case 8 -> minerTab();
             default -> larpTab();
         }
     }
@@ -381,6 +383,45 @@ public class SirenScreen extends Screen {
         labels.add(new Label("These only show while Larp mode is on (the find pop-up always works).", cx, y, GRAY));
         y += 11;
         labels.add(new Label("Hold the tab-list key (Tab) to see the fake player list.", cx, y, GRAY));
+    }
+
+    // ---------- tab: auto miner ----------
+    private void minerTab() {
+        AutoMiner m = SirenClient.modules.miner;
+        int y = cy;
+        btn(m.isEnabled() ? "Stop mining" : "Start mining", cx, y, 120, () -> { m.toggle(); rebuildWidgets(); });
+        btn(page == 0 ? "Safety >" : "< Movement", cx + 126, y, 100, () -> { page = 1 - page; rebuildWidgets(); });
+        y += 24;
+        String st = m.status();
+        labels.add(new Label(st.length() > 58 ? st.substring(0, 58) : st, cx, y, m.isEnabled() ? ACCENT : GRAY));
+        y += 12;
+        if (page == 0) {
+            slider(y, "Lowest Y (bedrock ends at -60)", -59, -52, 1, Config.minerLow, v -> Config.minerLow = v);
+            y += 24;
+            slider(y, "Highest Y", -56, -30, 1, Config.minerHigh, v -> Config.minerHigh = v);
+            y += 24;
+            slider(y, "Lane length", 32, 512, 32, Config.minerLane, v -> Config.minerLane = v);
+            y += 24;
+            slider(y, "Lane spacing (3 = no gap)", 3, 24, 3, Config.minerSpacing, v -> Config.minerSpacing = v);
+            y += 24;
+            slider(y, "Lanes per layer", 1, 32, 1, Config.minerLanes, v -> Config.minerLanes = v);
+            y += 24;
+            toggleRow(y, "Cycle through layers", Config.minerCycle, () -> Config.minerCycle = !Config.minerCycle);
+        } else {
+            slider(y, "Pickaxe hotbar slot", 1, 9, 1, Config.minerSlot, v -> Config.minerSlot = v);
+            y += 24;
+            slider(y, "Lava safety buffer (blocks)", 1, 8, 1, Config.minerLava, v -> Config.minerLava = v);
+            y += 24;
+            toggleRow(y, "Stop when a base is found", Config.minerStopBase, () -> Config.minerStopBase = !Config.minerStopBase);
+            y += 24;
+            toggleRow(y, "Stop if hurt or on fire", Config.minerStopHurt, () -> Config.minerStopHurt = !Config.minerStopHurt);
+            y += 24;
+            slider(y, "Stop at pickaxe durability left (0=off)", 0, 500, 10, Config.minerDur, v -> Config.minerDur = v);
+            y += 24;
+            slider(y, "Stop if a player within (0=off)", 0, 96, 8, Config.minerPlayer, v -> Config.minerPlayer = v);
+        }
+        labels.add(new Label("Put the pickaxe in the chosen slot and stand inside the Y range, then Start.", cx, y0 + H - 40, GRAY));
+        labels.add(new Label("Layer tunnels are 3 tall. Needs BaseFinder (turned on automatically).", cx, y0 + H - 29, GRAY));
     }
 
     private void toggleRow(int y, String text, boolean on, Runnable flip) {

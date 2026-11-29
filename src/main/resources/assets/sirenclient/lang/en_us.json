@@ -5,5 +5,6 @@
   "key.sirenclient.toggle.newchunks": "Toggle NewChunks",
   "key.sirenclient.toggle.blockesp": "Toggle BlockESP",
   "key.sirenclient.toggle.playeresp": "Toggle PlayerESP",
+  "key.sirenclient.toggle.autominer": "Toggle AutoMiner",
   "key.category.sirenclient.main": "Siren Client"
 }
